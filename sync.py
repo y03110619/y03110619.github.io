@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""从官方 GitHub 发布页 SPEED_LINES 同步镜像清单，生成 HGhubX 2.2.8 原生 publish.js。
+"""从官方 GitHub 发布页的 SPEED_LINES 同步线路清单，生成精确的 publish.js。
 
-App 的镜像解析规则为 https://<subdomains[i]>.<urls[j]>，因此这里把官方
-SPEED_LINES 中的完整域名拆成子域与根域，再按官方 publish.js 原生格式写出。
+输出给旧界面 HGhubX（HGuoX 内核）使用：
+  `urls` 直接列出完整主机（例如 dvel8i.cauwveawp.cc/），内核解析时
+  三级域名不会再和 subdomains 交叉拼装，因此候选就是官方当前 5 条线路，
+  不会再出现 thu.cauwveawp.cc 这类不存在的组合把探测预算耗光。
+
 拉取失败时保留上一次成功生成的清单，绝不把线路清空。
 """
 import os
@@ -14,19 +17,20 @@ SOURCES = [
     "https://huangguotv.github.io/publish.js",
     "https://cdn.jsdelivr.net/gh/huangguotv/huangguotv.github.io@main/publish.js",
 ]
-BASE_SUBS = ["thu", "pku", "fdu", "hit"]
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT_FILES = ["publish.js", "ppublish.js", os.path.join("p", "publish.js")]
 
 
-def fetch(url, timeout=12):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+def fetch(url, timeout=15):
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0", "Cache-Control": "no-cache"}
+    )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read().decode("utf-8", "replace")
 
 
 def parse_speed_lines(js):
-    m = re.search(r"const\s+SPEED_LINES\s*=\s*\[(.*?)\];", js, re.S)
+    m = re.search(r"(?:const|let|var)\s+SPEED_LINES\s*=\s*\[(.*?)\];", js, re.S)
     if not m:
         raise ValueError("SPEED_LINES not found")
     hosts = []
@@ -35,38 +39,26 @@ def parse_speed_lines(js):
         if not u.startswith("https://"):
             continue
         host = u[8:].split("/")[0].lower()
-        if not re.fullmatch(r"[a-z0-9.-]+", host):
+        if not re.fullmatch(r"[a-z0-9.-]+", host) or "." not in host:
             continue
         if host not in hosts:
             hosts.append(host)
     return hosts
 
 
-def split_hosts(hosts):
-    subs, roots, direct = [], [], []
-    for h in hosts:
-        parts = h.split(".")
-        if len(parts) >= 3 and parts[-1] == "net" and parts[-2] == "cloudfront":
-            direct.append("https://" + h + "/")
-            continue
-        if len(parts) >= 3:
-            sub = ".".join(parts[:-2])
-            root = ".".join(parts[-2:])
-            if sub and sub not in subs:
-                subs.append(sub)
-            if root and root not in roots:
-                roots.append(root)
-        elif len(parts) == 2:
-            if h not in roots:
-                roots.append(h)
-    return subs, roots, direct
-
-
-def render(subs, roots, direct):
+def render(hosts):
     def arr(items, indent="    "):
         return ",\n".join(indent + "'" + i + "'" for i in items)
 
-    block = (
+    # 仅列首个标签，供页面说明/旧解析器参考；urls 是完整主机，内核不会再交叉拼装
+    subs = []
+    for h in hosts:
+        s = h.split(".", 1)[0]
+        if s not in subs:
+            subs.append(s)
+    urls = [h + "/" for h in hosts]
+    full = ["https://" + h + "/" for h in hosts]
+    body = (
         "/* Auto-synced from https://huangguotv.github.io/publish.js (SPEED_LINES) */\n"
         "var subdomains = [\n" + arr(subs) + "\n];\n"
         "function getRandomSubdomain(availableSubdomains) {\n"
@@ -80,24 +72,21 @@ def render(subs, roots, direct):
         "    return result;\n"
         "}\n"
         "var emails = [\n    'huangguoaiai@gmail.com'\n];\n"
-        "var urls = [\n" + arr([r + "/" for r in roots]) + "\n];\n"
+        "/* 完整主机列表：内核按原样使用，不再做 subdomains x urls 交叉拼装 */\n"
+        "var urls = [\n" + arr(urls) + "\n];\n"
         "var JumpPage = \"\";\n"
-        "var newestUrls = [];\n"
-        "var availableSubdomains = subdomains.slice();\n"
-        "for (var i = 0; i < urls.length * 3; i++) {\n"
-        "    newestUrls.push('https://' + getRandomSubdomain(availableSubdomains) + '.' + urls[i % urls.length]);\n"
-        "}\n"
+        "var newestUrls = [\n" + arr(full) + "\n];\n"
         "var otherUrls = [\n"
         "    'https://y03110619.github.io/',\n"
         "    'https://huangguotv.github.io/',\n"
         "];\n"
-        "var highSpeedUrls = [\n" + arr(direct) + "\n];\n"
+        "var highSpeedUrls = [\n" + arr(full) + "\n];\n"
         "var foreverUrls = [\n"
         "    'https://y03110619.github.io/',\n"
         "    'https://huangguotv.github.io/',\n"
         "];\n"
         "var notices = [\n"
-        "    '* 本页由官方 GitHub 发布页 SPEED_LINES 自动同步，请勿修改。',\n"
+        "    '* 本页由官方 GitHub 发布页 SPEED_LINES 自动同步，精确输出当前线路。',\n"
         "    '* 线路不可用时请等待 30 分钟自动更新，或打开官方发布页核对。',\n"
         "];\n"
         "function createFieldElem(option) {\n"
@@ -121,14 +110,13 @@ def render(subs, roots, direct):
         "window.onload = function () {\n"
         "    var mainElem = document.getElementById('main');\n"
         "    if (!mainElem) return;\n"
-        "    mainElem.appendChild(createFieldElem({title: '最新地址', items: newestUrls}));\n"
-        "    if (highSpeedUrls.length) mainElem.appendChild(createFieldElem({title: '永久高速线路', items: highSpeedUrls, classStr: 'high-speed'}));\n"
+        "    mainElem.appendChild(createFieldElem({title: '最新线路', items: newestUrls}));\n"
         "    mainElem.appendChild(createFieldElem({title: '发布页与官方入口', items: otherUrls}));\n"
         "    mainElem.appendChild(createFieldElem({title: '发送邮件获得最新地址', items: emails, plainText: true}));\n"
         "    mainElem.appendChild(createFieldElem({title: '注意事项', items: notices, plainText: true, classStr: 'desc'}));\n"
         "};\n"
     )
-    return block
+    return body
 
 
 def main():
@@ -139,24 +127,18 @@ def main():
             hosts = parse_speed_lines(fetch(src))
             if hosts:
                 break
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             err = e
     if not hosts:
         print("sync failed, keeping existing publish.js:", err, file=sys.stderr)
         sys.exit(1)
-    subs, roots, direct = split_hosts(hosts)
-    if not roots:
-        print("no valid roots parsed from:", hosts, file=sys.stderr)
-        sys.exit(2)
-    subs = subs + [s for s in BASE_SUBS if s not in subs]
-    body = render(subs, roots, direct)
+    body = render(hosts)
     for rel in OUT_FILES:
         path = os.path.join(ROOT, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             f.write(body)
     print("synced hosts:", ", ".join(hosts))
-    print("subdomains:", ", ".join(subs), "| roots:", ", ".join(roots))
 
 
 if __name__ == "__main__":
